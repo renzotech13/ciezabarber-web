@@ -53,7 +53,7 @@
     // Pago por adelantado: `pago` llega de /public/reservas cuando la reserva
     // quedó en stand-by. Sin él la cita ya está confirmada y no hay paso de
     // pago que mostrar.
-    // Campaña «orden de llegada»: si viene {mensaje}, nadie elige hora y el modal solo muestra el aviso.
+    // «Orden de llegada» (interruptor del panel): si viene {mensaje}, se elige el DÍA pero no la hora.
     ordenLlegada: null,
     reservaId: null, pago: null, pagoEstado: "pendiente", pagoError: null,
     subiendo: false, copiado: false, restanteMs: 0, previewCaptura: null
@@ -74,6 +74,14 @@
 
   async function cargarDisponibilidad() {
     if (!state.serviceIds.length) return;
+    // Por orden de llegada no hay horas que consultar: solo se elige el día.
+    if (state.ordenLlegada) {
+      state.disponibilidad = {};
+      state.dispLoading = false;
+      state.dispError = false;
+      render();
+      return;
+    }
     state.dispLoading = true;
     state.dispError = false;
     render();
@@ -129,7 +137,8 @@
         body: JSON.stringify({
           servicio_ids: state.serviceIds,
           fecha: toISO(days[state.dateIdx]),
-          hora: state.time,
+          // Por orden de llegada se reserva el día: sin hora.
+          ...(state.ordenLlegada ? {} : { hora: state.time }),
           nombre: state.nombre.trim(),
           telefono: normalizarTelefono(state.telefono.trim()),
           primera_visita: state.firstVisit === "si" ? true : state.firstVisit === "no" ? false : null,
@@ -140,10 +149,14 @@
       });
       if (res.status === 409) {
         const cuerpo = await res.clone().json().catch(() => ({}));
-        if (cuerpo && cuerpo.error === "orden_de_llegada") {
-          // Se encendió la campaña con el modal ya abierto: no hay hora que separar.
+        if (state.ordenLlegada) {
+          // El servidor no acepta ese día (cerrado, ya por cerrar o el barbero descansa).
           state.enviando = false;
-          state.ordenLlegada = { mensaje: cuerpo.mensaje || "" };
+          state.error = cuerpo && cuerpo.error === "descanso"
+            ? "Tu barbero descansa ese día. Elige otro día."
+            : "Ese día ya no se puede reservar. Elige otro día.";
+          state.step = 3;
+          state.dateIdx = null;
           render();
           return;
         }
@@ -409,7 +422,40 @@
       <div class="barbero-grid">${tarjetas}</div>`;
   }
 
+  /** Paso 3 cuando se atiende por orden de llegada: solo el día, sin horas. */
+  function paso3Dia() {
+    const days = getDays();
+    const barbero = BARBEROS.find((b) => b.id === state.barbero);
+    const tarjetas = days.map((d, i) => {
+      const descansa = !!barbero && d.getDay() === barbero.descanso;
+      return `
+        <button class="day${state.dateIdx === i ? " on" : ""}${descansa ? " off" : ""}" data-dia="${i}"${descansa ? ` title="${esc(barbero.nombre)} descansa este día"` : ""}>
+          <span class="dw">${WEEKDAYS[d.getDay()]}</span>
+          <span class="dd">${d.getDate()}</span>
+          <span class="dm">${descansa ? "Descansa" : MONTHS[d.getMonth()]}</span>
+        </button>`;
+    }).join("");
+    const elegido = state.dateIdx != null ? days[state.dateIdx] : null;
+    const descansaElegido = !!elegido && !!barbero && elegido.getDay() === barbero.descanso;
+    const detalle = !elegido
+      ? '<p class="loading">Elige el día que quieres venir.</p>'
+      : descansaElegido
+        ? `<p class="loading">${esc(barbero.nombre)} no atiende ese día. Elige otra fecha.</p>`
+        : `<p class="loading">Te esperamos el ${WEEKDAYS[elegido.getDay()]} ${elegido.getDate()} de ${MONTHS[elegido.getMonth()]}, de 10:00 a. m. a 9:00 p. m., por orden de llegada.</p>`;
+    return `
+      <h2 class="display" style="font-size:clamp(26px,4vw,42px);margin-bottom:6px">Elige el día</h2>
+      <p class="text muted">Atendemos por orden de llegada: no hay hora fija. Ven cuando puedas ese día; si al llegar hay otro cliente, esperas tu turno.${barbero ? ` ${esc(barbero.nombre)} descansa los ${DIAS_PLURAL[barbero.descanso]}.` : ""}</p>
+      ${state.error ? `<div class="alert" style="margin-top:16px">${esc(state.error)}</div>` : ""}
+      <div style="display:flex;align-items:center;gap:10px;margin:22px 0 4px">
+        <button class="chip" data-nav="-1"${state.dayOffset === 0 ? " disabled style=opacity:.35" : ""}>←</button>
+        <div class="days" style="flex:1">${tarjetas}</div>
+        <button class="chip" data-nav="1">→</button>
+      </div>
+      ${detalle}`;
+  }
+
   function paso3() {
+    if (state.ordenLlegada) return paso3Dia();
     const days = getDays();
     const barbero = BARBEROS.find((b) => b.id === state.barbero);
     const tarjetas = days.map((d, i) => {
@@ -501,20 +547,21 @@
             ${servicios.map((s) => `<div class="r"><span>${esc(s.name)}</span><span>${precio(s.price)}</span></div>`).join("")}
             <div class="r"><span>Barbero</span><span>${barbero ? esc(barbero.nombre) : "—"}</span></div>
             <div class="r"><span>Fecha</span><span>${fecha ? `${WEEKDAYS[fecha.getDay()]} ${fecha.getDate()} ${MONTHS[fecha.getMonth()]}` : "—"}</span></div>
-            <div class="r"><span>Hora</span><span>${esc(state.time || "—")}</span></div>
+            <div class="r"><span>Hora</span><span>${state.ordenLlegada ? "Por orden de llegada" : esc(state.time || "—")}</span></div>
             <div class="r" style="border-top:1px solid var(--line);padding-top:10px;font-weight:700"><span>Total</span><span>S/ ${total()}</span></div>
           </div>
           <p class="mini muted" style="margin-top:12px">Si necesitas cancelar, avísanos con anticipación por WhatsApp.</p>
         </div>
       </div>
-      <div class="policy"><strong>Política de reserva:</strong> se confirma pagando el servicio por adelantado. Si llegas con más de 5 minutos de retraso, el monto abonado no se reembolsa.</div>`;
+      <div class="policy"><strong>Política de reserva:</strong> se confirma pagando el servicio por adelantado. ${state.ordenLlegada ? "Ese día te atendemos por orden de llegada, de 10:00 a. m. a 9:00 p. m." : "Si llegas con más de 5 minutos de retraso, el monto abonado no se reembolsa."}</div>`;
   }
 
   function cuandoTexto() {
     const days = getDays();
     const fecha = days[state.dateIdx];
     if (!fecha) return "";
-    return `${WEEKDAYS[fecha.getDay()]} ${fecha.getDate()} de ${MONTHS[fecha.getMonth()]} a las ${esc(state.time || "")}`;
+    const dia = `${WEEKDAYS[fecha.getDay()]} ${fecha.getDate()} de ${MONTHS[fecha.getMonth()]}`;
+    return state.ordenLlegada ? `${dia}, por orden de llegada` : `${dia} a las ${esc(state.time || "")}`;
   }
 
   /** Ícono oficial de Yape (recortado del logo completo, solo la burbuja). */
@@ -598,7 +645,7 @@
 
         <p class="pay-count${quedanPoco ? " warn" : ""}">
           <b>${mmss(state.restanteMs)}</b><br>
-          Si no recibimos la captura en ese tiempo, la fecha y hora quedan liberadas.
+          Si no recibimos la captura en ese tiempo, ${state.ordenLlegada ? "tu reserva del día queda liberada" : "la fecha y hora quedan liberadas"}.
         </p>
 
         <div class="pay-steps">
@@ -643,33 +690,18 @@
   function puedeAvanzar() {
     if (state.step === 1) return state.serviceIds.length > 0;
     if (state.step === 2) return !!state.barbero;
-    if (state.step === 3) return state.dateIdx != null && !!state.time;
+    if (state.step === 3) {
+      if (!state.ordenLlegada) return state.dateIdx != null && !!state.time;
+      const barbero = BARBEROS.find((b) => b.id === state.barbero);
+      const dia = state.dateIdx != null ? getDays()[state.dateIdx] : null;
+      return !!dia && !(barbero && dia.getDay() === barbero.descanso);
+    }
     if (state.step === 4) return !!state.firstVisit;
     if (state.step === 5) return state.nombre.trim().length > 1 && state.telefono.replace(/\D/g, "").length >= 6 && !state.enviando;
     return false;
   }
 
-  /** Texto de WhatsApp para quien llega al aviso de campaña: confirma su atención, no «quiero agendar» (no hay agenda). */
-  function waInfoLink() {
-    return `https://wa.me/51973298407?text=${encodeURIComponent("Hola, quiero confirmar mi atención por orden de llegada")}`;
-  }
-
-  /** Pantalla de la campaña: sin pasos ni horarios, solo cómo se atiende. */
-  function avisoOrdenLlegada() {
-    return `
-      <div class="ok-box">
-        <div class="tick">→</div>
-        <h2 class="display" style="font-size:clamp(24px,3.6vw,38px)">Atención por orden de llegada</h2>
-        <p class="text muted" style="max-width:440px">${esc(state.ordenLlegada.mensaje || "Por la alta demanda de fin de año estamos atendiendo por orden de llegada: no hay horarios para separar.")}</p>
-        <p class="text" style="max-width:440px;font-weight:600">Escríbenos por WhatsApp para confirmar tu atención.</p>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:6px">
-          <a class="btn23" href="${waInfoLink()}" target="_blank" rel="noopener"><span>Confirmar por WhatsApp</span><i class="f1"></i><i class="f2"></i></a>
-          <button class="btn23 outline" data-close-modal><span>Entendido</span><i class="f1"></i><i class="f2"></i></button>
-        </div>
-      </div>`;
-  }
-
-  /** ¿Se puede elegir hora? Falla en silencio (null = flujo normal): si el bot no responde, el servidor igual rechaza. */
+  /** ¿Se reserva por día (orden de llegada)? Falla en silencio (null = con hora): el servidor decide igual al reservar. */
   async function consultarModo() {
     try {
       const ctl = new AbortController();
@@ -685,12 +717,6 @@
   }
 
   function render() {
-    if (state.ordenLlegada) {
-      stepsEl.innerHTML = "";
-      foot.style.display = "none";
-      body.innerHTML = avisoOrdenLlegada();
-      return;
-    }
     if (state.confirmada) {
       stepsEl.innerHTML = "";
       foot.style.display = "none";
@@ -796,7 +822,9 @@
   /* ------------------------------ apertura ------------------------------ */
   async function abrir(ids) {
     // Se pregunta cada vez que se abre: se enciende y se apaga desde el panel sin recargar la página.
+    const antes = !!state.ordenLlegada;
     state.ordenLlegada = await consultarModo();
+    if (antes !== !!state.ordenLlegada) { state.time = null; state.dateIdx = null; }
     if (state.confirmada) {
       // nueva reserva desde cero después de confirmar una
       state.confirmada = false;
